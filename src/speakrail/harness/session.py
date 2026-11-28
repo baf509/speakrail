@@ -57,7 +57,7 @@ from .tools import CAT, DEFAULT_CITY, LOCAL_TOOLS, RESET_TOOL, RESET_TOOL_SPEC, 
 from . import ollama_reply
 from .llm_engine import Engine                                # noqa: E402
 from .claude_tool import CLAUDE_TOOL, CLAUDE_TOOL_SPEC, ClaudeTasks   # noqa: E402
-from .frontier_tool import FRONTIER_TOOL, FrontierTasks   # noqa: E402
+from .frontier_tool import FRONTIER_TOOL, HERMES_MODEL, FrontierTasks   # noqa: E402
 
 TTS_RATE = 24000
 TOOL_RESPONSE_OPEN = 50
@@ -82,6 +82,15 @@ THINK_SYS = _think_sys()
 FRONTIER_SPEC_LIVE = {**CAT[FRONTIER_TOOL], "description": CAT[FRONTIER_TOOL]["description"].replace(
     " Async:", " It can't see the user's computer or files, so it can't check their own projects, runs or results. Async:", 1)}
 assert FRONTIER_SPEC_LIVE["description"] != CAT[FRONTIER_TOOL]["description"]
+HERMES_SPEC_LIVE = {
+    **CAT[FRONTIER_TOOL],
+    "description": (
+        "Ask Hermes for live ARIA status, service health, alerts, coding sessions, or what "
+        "sub-agents are doing. Use this whenever the user asks about ARIA or asks to speak "
+        "to Hermes. Read-only. Async: say you are checking, keep listening, and report "
+        "the result when it arrives. Use the returned status as the answer."
+    ),
+}
 NOTES_MAX_CHARS = 3000           # as the tape builder (CFG notes_max_chars): a long monologue keeps its most recent notes
 SEARCH_TOOL_SPEC = {"domain": "search", "mode": "sync", "args": {"query": "string"},
                     "description": "Search the web; returns the top results as title and snippet pairs. Results can be stale "
@@ -283,7 +292,8 @@ class MicroSession(Session):
             self.claude = ClaudeTasks(lambda tid, r: self._task_done(CLAUDE_TOOL, tid, r), log_dir=log_dir,
                                       model=self.m.claude_model, mode=self.m.claude_mode, cwd=self.m.claude_cwd)
         if self.m.frontier:
-            tools.append(P.tool_declaration(FRONTIER_TOOL, FRONTIER_SPEC_LIVE))
+            spec = HERMES_SPEC_LIVE if CFG.frontier_model == HERMES_MODEL else FRONTIER_SPEC_LIVE
+            tools.append(P.tool_declaration(FRONTIER_TOOL, spec))
             self.frontier = FrontierTasks(lambda tid, r: self._task_done(FRONTIER_TOOL, tid, r), log_dir=log_dir)
         if self.m.claude or self.m.frontier:
             tools += [P.tool_declaration("task_status", CAT["task_status"]), P.tool_declaration("cancel_task", CAT["cancel_task"])]
