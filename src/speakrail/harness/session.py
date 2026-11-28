@@ -346,7 +346,12 @@ class MicroSession(Session):
         extra = []
         if self.m.tools and self.m.reset_tool: extra.append("You can wipe this chat and start over when the user asks.")
         if self.m.claude: extra.append("You can ask Claude, an AI agent working on the user's computer, questions or hand it tasks.")
-        if self.m.frontier: extra.append("For hard questions you can ask a bigger, smarter model.")
+        if self.m.frontier:
+            if CFG.frontier_model == HERMES_MODEL:
+                extra.append("Call ask_frontier when the user asks for Hermes or for live ARIA status. "
+                             "Give a brief acknowledgement and speak the result when it arrives.")
+            else:
+                extra.append("For hard questions you can ask a bigger, smarter model.")
         return "".join(f" {k}. {e}" for k, e in enumerate(extra, start=start))
 
     def _system_text(self):
