@@ -91,6 +91,7 @@ HERMES_SPEC_LIVE = {
         "the result when it arrives. Use the returned status as the answer."
     ),
 }
+HERMES_REQUEST = re.compile(r"^(?:please\s+)?ask\s+hermes[,\s:]+(.+)", re.IGNORECASE)
 NOTES_MAX_CHARS = 3000           # as the tape builder (CFG notes_max_chars): a long monologue keeps its most recent notes
 SEARCH_TOOL_SPEC = {"domain": "search", "mode": "sync", "args": {"query": "string"},
                     "description": "Search the web; returns the top results as title and snippet pairs. Results can be stale "
@@ -1140,7 +1141,19 @@ class MicroSession(Session):
     async def _generate(self, R: Reply, prompt):
         R.turn.t_llm_sent = time.monotonic()
         try:
-            if self.m.reply_model:
+            explicit_hermes = (
+                HERMES_REQUEST.match(R.turn.text().strip())
+                if (self.frontier and CFG.frontier_model == HERMES_MODEL
+                    and FRONTIER_TOOL not in self.client_tool_names)
+                else None
+            )
+            if explicit_hermes:
+                args = {"question": explicit_hermes.group(1), "depth": "quick"}
+                result = await self._task_tool(R, FRONTIER_TOOL, args)
+                R.units.append(("tool", FRONTIER_TOOL, args, result))
+                self._speak_text(R, "I’ll check with Hermes.")
+                self._flush(R, final=True)
+            elif self.m.reply_model:
                 await self._generate_chat(R, prompt)
             else:
                 await self._generate_gemma(R, prompt)
