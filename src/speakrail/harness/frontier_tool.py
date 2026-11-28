@@ -20,6 +20,7 @@ from ..config import CFG, secret
 FRONTIER_TOOL = "ask_frontier"
 ENDPOINT = "https://api.fireworks.ai/inference/v1/chat/completions"
 MODEL = "accounts/fireworks/models/glm-5p3-flash"
+HERMES_MODEL = "hermes-agent"
 PRICE_IN, PRICE_OUT = 0.15, 0.50                      # $ per million tokens (2026-09-26)
 EFFORT = {"quick": "low", "standard": "medium", "deep": "high"}
 MAX_TOKENS = {"quick": 4000, "standard": 8000, "deep": 16000}
@@ -30,6 +31,16 @@ SYS = ("You are the expert behind a voice assistant. It hands you hard questions
        "lists, at most 150 words. Say what the answer depends on when it matters. End with one line: "
        "'Confidence: high', 'Confidence: medium' or 'Confidence: low'.")
 MAX_ANSWER_CHARS = 1500
+HERMES_SYS = (
+    "You are the read-only Hermes agent behind ARIA's live voice assistant. For questions about "
+    "ARIA, its alerts, services, coding sessions, or sub-agents, check the appropriate live ARIA "
+    "tool before answering. For current sub-agent status, check both herd status and "
+    "list_coding_sessions with status=running and limit=5. Report relevant results from both. "
+    "Use only data returned by the tools and say when a status is unknown. "
+    "If asked to make a change, explain that this voice connection is read-only. "
+    "Give the spoken answer in two or three short plain sentences, without markdown. "
+    "End with a separate line: Confidence: high, Confidence: medium, or Confidence: low."
+)
 
 
 def frontier_key():
@@ -57,7 +68,8 @@ class FrontierTasks:
 
     async def _run(self, tid, user, depth):
         t = self.tasks[tid]
-        body = {"model": self.model, "messages": [{"role": "system", "content": SYS}, {"role": "user", "content": user}],
+        system_prompt = HERMES_SYS if self.model == HERMES_MODEL else SYS
+        body = {"model": self.model, "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user}],
                 "max_tokens": MAX_TOKENS[depth], "temperature": 0.6, "top_p": 0.95, "reasoning_effort": EFFORT[depth]}
         rec = {"task_id": tid, "question": t["question"], "depth": depth, "model": self.model, "t_start": time.time()}
         headers = {"Authorization": f"Bearer {frontier_key()}"}
