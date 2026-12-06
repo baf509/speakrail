@@ -35,7 +35,7 @@ import time
 from dataclasses import replace
 
 from . import protocol as P
-from ..config import CFG
+from ..config import CFG, secret
 from .backchannel import is_backchannel
 from .cascade import Session
 from .session import DEFAULT_TZ, MicroCfg, MicroSession, Reply
@@ -66,6 +66,11 @@ def misrouted(calls: list, said: str) -> bool:
     return "web_search" in names and bool(OWN_FILES.search(said))
 
 
+# ARIA: what the talker is told when ask_frontier goes to Hermes (the trained brain's catalog text does not reach Qwen's prompt)
+HERMES_NOTE = ("ask_frontier asks Hermes, the user's main assistant, which can see live ARIA status: service health, alerts, "
+               "models, coding sessions and the user's projects. Call it when the user asks about those or says to ask Hermes; it "
+               "is slow, so say briefly that you're checking and go on talking. Its answer comes back later as a line starting "
+               "with [hermes answer]: tell the user what it says in one or two spoken sentences, never inventing details.")
 WORD_TAILS = ("Speak:", "Task:", "Cancel:", "Allow:", "Reject:", "Listen:")
 AGENT_WAIT_S = 1.0                       # agent news waiting for a quiet moment is looked at again this often
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "qwen4_newline_ids.json")) as _f:
@@ -115,12 +120,23 @@ class QwenChat:
     """one streamed chat completion per call. It yields ("text", delta) as the reply is written, ("tool_start", None) when a tool call
     begins, and ("tools", [{id, name, arguments}]) at the end if it called tools. Closing the generator (or cancelling its task) closes
     the connection, which makes Strata stop the request."""
-    def __init__(self, url: str, temperature: float, top_p: float, top_k: int, max_tokens: int, tools: list | None = None):
+    def __init__(self, url: str, temperature: float, top_p: float, top_k: int, max_tokens: int, tools: list | None = None,
+                 model: str = MODEL, caller: str = ""):
         self.url, self.temperature, self.top_p, self.top_k, self.max_tokens = url, temperature, top_p, top_k, max_tokens
         self.tools = tools or []
+        self.model, self.caller = model or MODEL, caller
+
+    def headers(self) -> dict:
+        """ARIA: an OpenAI-compatible gateway in front of the model (REPLY_CHAT_URL) takes the key and the caller name"""
+        h = {}
+        if key := secret("REPLY_API_KEY"):
+            h["Authorization"] = f"Bearer {key}"
+        if self.caller:
+            h["X-ARIA-Caller"] = self.caller
+        return h
 
     def body(self, messages, stream=True, max_tokens=None):
-        b = {"model": MODEL, "messages": messages, "stream": stream, "max_tokens": max_tokens or self.max_tokens,
+        b = {"model": self.model, "messages": messages, "stream": stream, "max_tokens": max_tokens or self.max_tokens,
              "reasoning_effort": "none", "temperature": self.temperature, "presence_penalty": 0.0}
         # no ban on line breaks (NO_NEWLINES): Qwen4's tool calls are XML over several lines, and a ban turned them into text the
         # server could not parse. Line breaks in what is spoken become spaces (_say)
@@ -132,7 +148,7 @@ class QwenChat:
 
     async def stream(self, http, messages):
         calls: dict[int, dict] = {}
-        async with http.post(self.url, json=self.body(messages)) as r:
+        async with http.post(self.url, json=self.body(messages), headers=self.headers()) as r:
             if r.status != 200:
                 raise RuntimeError(f"llm {r.status}: {(await r.text())[:300]}")
             async for line in r.content:
@@ -157,7 +173,7 @@ class QwenChat:
 
     async def warm(self, http, messages):
         """read the system prompt once, so the first turn doesn't pay for it"""
-        async with http.post(self.url, json=self.body(messages, stream=False, max_tokens=1)) as r:
+        async with http.post(self.url, json=self.body(messages, stream=False, max_tokens=1), headers=self.headers()) as r:
             await r.read()
 
 
@@ -202,13 +218,18 @@ def _for_qwen(decl: dict) -> dict:
 class QwenSession(MicroSession):
     def __init__(self, cfg, hub, send, log_dir=None, mcfg: MicroCfg | None = None):
         cfg.spec = False                         # speculation forks the context; this brain is append-only
-        m = replace(mcfg or MicroCfg(), claude=False, frontier=False, notes=False, allow_interject=False, early="off")
+        # ARIA: ask_frontier stays when it is configured (the live voice's Hermes delegation); its answers come in like the agent's news
+        mc = mcfg or MicroCfg()
+        m = replace(mc, claude=False, frontier=bool(mc.frontier and CFG.frontier_url), notes=False, allow_interject=False, early="off")
         self.coding = bool(CFG.coding)
         super().__init__(cfg, hub, send, log_dir, m)   # declares the local tools, reset_chat and web_search (SEARCH set) in self.decls
         tools = [_for_qwen(d) for d in self.decls]
         if self.m.tools:
             tools.append(READ_TOOL)                  # the trained catalog can add to lists but not read them back
-        self.chat = QwenChat(self.m.url, self.m.reply_temp, self.m.reply_top_p, self.m.reply_top_k, self.m.reply_max_tokens, tools)
+        url = self.m.reply_chat_url or self.m.url            # ARIA: through the gateway when REPLY_CHAT_URL is set
+        model = (self.m.reply_model or MODEL) if self.m.reply_chat_url else MODEL
+        self.chat = QwenChat(url, self.m.reply_temp, self.m.reply_top_p, self.m.reply_top_k, self.m.reply_max_tokens, tools,
+                             model=model, caller=self.m.reply_caller)
         self.pending: list[str] = []             # what the user said since the last call
         self.agent = None                        # the harness's coding agent (qwen_code_tool.shared()), when the module is on
         self.agent_news: list[str] = []          # its lines waiting for a quiet moment
@@ -223,6 +244,8 @@ class QwenSession(MicroSession):
         workspace = os.path.expanduser(CFG.coding_dir or os.path.join(CFG.home, "workspace"))
         text = system_prompt(getattr(self, "coding", False), DEFAULT_CITY, P.date_line(datetime.datetime.now(), DEFAULT_TZ),
                              search=search, workspace=workspace)
+        if self.m.frontier:
+            text += "\n\n" + HERMES_NOTE
         rules = getattr(self, "user_rules", "")
         return text + ("\n\nThe user's standing instructions: " + rules.rstrip(".") + "." if rules else "")
 
@@ -254,6 +277,9 @@ class QwenSession(MicroSession):
     async def _process(self, batch):
         if self.reset_due is not None and (self.R is None or self.R.cut):   # the confirming reply was cut: reset now
             self._do_reset()
+        for it in batch:                          # ARIA: an ask_frontier (Hermes) answer is news, told at a quiet moment
+            if it[0] == "async":
+                self.agent_news.append(f"[hermes answer] {' '.join(json.dumps(it[2], ensure_ascii=False).split())[:900]}")
         for it in batch:
             if it[0] == "reply_end":
                 self._reply_done(it[1])

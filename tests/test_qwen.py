@@ -107,3 +107,14 @@ if __name__ == "__main__":
         t()
         print("PASS", t.__name__)
     print(f"{len(tests)} passed")
+
+
+def test_aria_gateway_model_key_and_caller(monkeypatch):
+    from speakrail.harness.qwen_session import MODEL, QwenChat
+    monkeypatch.setenv("REPLY_API_KEY", "k-test")
+    c = QwenChat("http://gw/llm/v1-identified/chat/completions", 0.7, 0.8, 20, 200, model="Qwen4-35B-A3B-NInfer-3090", caller="speakrail")
+    assert c.body([{"role": "user", "content": "hi"}])["model"] == "Qwen4-35B-A3B-NInfer-3090"
+    assert c.headers() == {"Authorization": "Bearer k-test", "X-ARIA-Caller": "speakrail"}
+    monkeypatch.delenv("REPLY_API_KEY")
+    plain = QwenChat("http://127.0.0.1:8000/v1/chat/completions", 0.7, 0.8, 20, 200)
+    assert plain.body([])["model"] == MODEL and plain.headers() == {}, "Strata direct: upstream's request unchanged"
